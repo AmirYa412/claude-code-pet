@@ -17,6 +17,7 @@ const activity = atom({ plugin: 'pixel-pet', key: 'activity' } as const, 'idle' 
 const ctx = atom({ plugin: 'pixel-pet', key: 'ctx' } as const, null as number | null)
 const cost = atom({ plugin: 'pixel-pet', key: 'cost' } as const, null as number | null)
 const limit = atom({ plugin: 'pixel-pet', key: 'limit' } as const, null as number | null)
+const limitResetsAt = atom({ plugin: 'pixel-pet', key: 'limitResetsAt' } as const, null as number | null)
 const isApi = atom({ plugin: 'pixel-pet', key: 'isApi' } as const, false)
 const info = atom({ plugin: 'pixel-pet', key: 'info' } as const, null as Info | null)
 
@@ -1387,8 +1388,12 @@ async function applyUsage($: EngineInterface, u: Pick<SessionMeasureInput, 'cont
   if ((await read($, mood)) !== tier) await update($, mood, () => tier)
   if (percent !== undefined && (await read($, ctx)) !== percent) await update($, ctx, () => percent)
   // On a subscription the plan's 5-hour window stands in for the cost, which is only an API-price estimate there.
-  const used = u.rateLimits.find(w => w.kind === 'five_hour')?.percentUsed
+  const window5h = u.rateLimits.find(w => w.kind === 'five_hour')
+  const used = window5h?.percentUsed
   if (used !== undefined && (await read($, limit)) !== used) await update($, limit, () => used)
+  const resetsAt = window5h?.resetsAt ? Date.parse(window5h.resetsAt) : NaN
+  if (!Number.isNaN(resetsAt) && (await read($, limitResetsAt)) !== resetsAt) await update($, limitResetsAt, () => resetsAt)
+  await expireLimit($)
   // A response that reported no plan windows means an API key: only then is the cost real.
   const priced = used === undefined && u.rateLimits.length === 0 && u.context.tokens !== undefined
   if ((await read($, isApi)) !== priced && (priced || used !== undefined)) await update($, isApi, () => priced)
@@ -1398,6 +1403,21 @@ async function applyUsage($: EngineInterface, u: Pick<SessionMeasureInput, 'cont
     await update($, cost, () => usd)
     // Passing $5, $10, $25... gets a reaction (not the first reading), where the cost is real.
     if ((await read($, isApi)) && was !== null && COST_MILESTONES.some(mark => was < mark && usd >= mark)) await react($, 'money', REACTION_MS)
+  }
+}
+
+// The last reading holds until the next response, so a window past its reset
+// would show a stale %: empty it then, with one wake at the reset, never a poll.
+async function expireLimit($: EngineInterface) {
+  resetWake?.cancel()
+  resetWake = undefined
+  const resetsAt = await read($, limitResetsAt)
+  if (resetsAt === null) return
+  const wait = resetsAt - (await $.clock.now())
+  if (wait <= 0) {
+    if ((await read($, limit)) !== 0) await update($, limit, () => 0)
+  } else if ((await read($, limit)) !== 0) {
+    resetWake = $.clock.after(wait, () => void expireLimit($))
   }
 }
 
@@ -1436,6 +1456,7 @@ function activityOf(tool: string): Activity {
 
 let revert: Timer | undefined
 let sleep: Timer | undefined
+let resetWake: Timer | undefined // fires when the 5-hour window resets
 let shownAt = 0 // when the current prop took over
 let contextWindow = 0 // tokens, from the last measurement
 
@@ -1460,6 +1481,8 @@ export const register: Register = on => {
     await refreshInfo($).catch(() => undefined)
     // Show the figures now, not only after the next response.
     await applyUsage($, await $.session.usage()).catch(() => undefined)
+    // A reopened session keeps its last reading: drop it if the window has reset since.
+    await expireLimit($).catch(() => undefined)
 
     return next(e)
   })

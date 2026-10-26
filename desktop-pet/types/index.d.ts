@@ -22,6 +22,8 @@ declare module 'claude-code' {
       limit: number | null
       /** True once a response reported no plan windows: an API key, where the cost is real. */
       isApi: boolean
+      /** When the 5-hour window resets, in ms since the epoch; null before a reading. */
+      limitResetsAt: number | null
       info: Info | null
     }
   }

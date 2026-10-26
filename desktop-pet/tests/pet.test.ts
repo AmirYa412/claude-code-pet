@@ -192,3 +192,28 @@ test('the cost stays hidden until a response shows the session is on an API key'
   expect(await ui.find({ type: 'Text', text: /\$/ })).toBeUndefined()
   await ui.unmount()
 })
+
+test('the usage ring empties when its window resets, with no new response', async ($, on) => {
+  const start = Date.parse('2026-10-25T10:00:00Z')
+  const clock = mock.clock(on, { now: start })
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  const resetsAt = new Date(start + 60 * 60 * 1000).toISOString()
+  await $.session.measure({ ...measure(5), rateLimits: [{ kind: 'five_hour', percentUsed: 44, resetsAt }] })
+  const ui = await $.ui.mount(band('desktop'))
+  expect(await ui.find({ type: 'Text', text: /^44%$/ })).toBeDefined()
+
+  await clock.advance(60 * 60 * 1000)
+  expect(await ui.find({ type: 'Text', text: /^0%$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a reading whose window already reset shows an empty ring', async ($, on) => {
+  const now = Date.parse('2026-10-26T10:00:00Z')
+  mock.clock(on, { now })
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  const resetsAt = new Date(now - 60 * 1000).toISOString()
+  await $.session.measure({ ...measure(5), rateLimits: [{ kind: 'five_hour', percentUsed: 44, resetsAt }] })
+  const ui = await $.ui.mount(band('desktop'))
+  expect(await ui.find({ type: 'Text', text: /^0%$/ })).toBeDefined()
+  await ui.unmount()
+})
