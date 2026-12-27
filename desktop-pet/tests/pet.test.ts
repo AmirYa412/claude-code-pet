@@ -166,6 +166,35 @@ test('a manual compact refills the CTX bar right away', async ($, on) => {
   await ui.unmount()
 })
 
+// 200k tokens on a 1M model, with auto-compact working to `rawMaxTokens`.
+const compactsAt = (rawMaxTokens: number, isAutoCompactEnabled = true) =>
+  ({ value: { startedAt: 0, rateLimits: [], context: { window: 1000000, breakdown: { rawMaxTokens, isAutoCompactEnabled } } } }) as never
+const onMillion = { context: { window: 1000000, tokens: 200000, percent: 20 }, rateLimits: [], changed: [] }
+
+test('the CTX bar fills towards the auto-compact window and follows a change to it', async ($, on) => {
+  let window = 400000
+  on('session.usage', () => compactsAt(window))
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  await $.session.measure(onMillion)
+  const ui = await $.ui.mount(band('desktop'))
+  expect(await ui.find({ type: 'Text', text: /50%/ })).toBeDefined()
+  expect(await petAlt(ui)).toContain('exhausted')
+  window = 800000
+  await $.session.measure(onMillion)
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: /25%/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with auto-compact off the CTX bar fills towards the full window', async ($, on) => {
+  on('session.usage', () => compactsAt(400000, false))
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  await $.session.measure(onMillion)
+  const ui = await $.ui.mount(band('desktop'))
+  expect(await ui.find({ type: 'Text', text: /20%/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('on a subscription the 5-hour limit ring replaces the cost', async ($, on) => {
   on('session.measure', ($, e) => ({ changed: e.changed }))
   await $.session.measure({ ...measure(5), cost: { usd: 0.13 }, rateLimits: [{ kind: 'five_hour', percentUsed: 62 }] })

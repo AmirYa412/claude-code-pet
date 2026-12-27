@@ -1380,10 +1380,24 @@ function dollars(usd: number): string {
   return usd >= 100 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`
 }
 
+// The window auto-compact works to (400k on a 1M model by default, or the
+// user's own), as /context measures it; the model's full window when it is off.
+// The summary breakdown is estimated locally: no API call.
+async function usableWindow($: EngineInterface, modelWindow: number): Promise<number> {
+  const usage = await $.session.usage({ breakdown: 'summary' }).catch(() => undefined)
+  const b = usage?.context.breakdown
+  return b?.isAutoCompactEnabled && b.rawMaxTokens > 0 ? Math.min(b.rawMaxTokens, modelWindow) : modelWindow
+}
+
+function percentOf(tokens: number, window: number): number {
+  return Math.min(100, Math.round((tokens / window) * 100))
+}
+
 // The figures the statusline shows, from a measurement or a direct read.
 async function applyUsage($: EngineInterface, u: Pick<SessionMeasureInput, 'context' | 'rateLimits' | 'cost'>) {
-  const percent = u.context.percent
-  contextWindow = u.context.window
+  // The engine's own percent is of the model's full window, so it reads low when auto-compact comes sooner.
+  contextWindow = await usableWindow($, u.context.window)
+  const percent = u.context.tokens !== undefined && contextWindow > 0 ? percentOf(u.context.tokens, contextWindow) : u.context.percent
   const tier = tierOf(percent)
   if ((await read($, mood)) !== tier) await update($, mood, () => tier)
   if (percent !== undefined && (await read($, ctx)) !== percent) await update($, ctx, () => percent)
@@ -1458,7 +1472,7 @@ let revert: Timer | undefined
 let sleep: Timer | undefined
 let resetWake: Timer | undefined // fires when the 5-hour window resets
 let shownAt = 0 // when the current prop took over
-let contextWindow = 0 // tokens, from the last measurement
+let contextWindow = 0 // tokens until auto-compact, from the last measurement
 
 async function react($: EngineInterface, next: Reaction, ms?: number) {
   revert?.cancel()
@@ -1527,7 +1541,7 @@ export const register: Register = on => {
     if (String(e.trigger) !== 'precompute' && !('skip' in done && done.skip)) {
       // The bar refills only on the next response; estimate it now from the summary's size.
       if (e.agentId === undefined && contextWindow > 0 && 'tokensAfter' in done && done.tokensAfter !== undefined) {
-        const percent = Math.min(100, Math.round((done.tokensAfter / contextWindow) * 100))
+        const percent = percentOf(done.tokensAfter, contextWindow)
         await update($, ctx, () => percent)
         await update($, mood, () => tierOf(percent))
       }
